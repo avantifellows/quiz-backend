@@ -14,6 +14,11 @@ concurrency:
   group: ecs-testing
   cancel-in-progress: true
 
+# id-token lets the job log in to AWS as a role (OIDC) instead of using a stored key.
+permissions:
+  contents: read
+  id-token: write
+
 env:
   AWS_REGION: ap-south-1
   ECR_REPOSITORY: quiz-backend-testing
@@ -26,6 +31,7 @@ jobs:
   deploy:
     name: Build & Deploy
     runs-on: ubuntu-24.04-arm
+    environment: Staging
     # Never expose AWS credentials to code from fork PRs.
     if: >-
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
@@ -41,8 +47,9 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # Short-lived credentials via GitHub OIDC. The role only trusts jobs
+          # running in this repo's Staging environment.
+          role-to-assume: arn:aws:iam::111766607077:role/quiz-backend-testing-deploy
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
