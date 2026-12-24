@@ -1,5 +1,6 @@
+import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 import random
@@ -24,9 +25,22 @@ logger = setup_logger()
 
 COMPRESS_MIN_THRESHOLD = 1000  # if more than 1000 bytes (~1KB), compress
 
+# How many requests each worker works on at once; the rest wait their turn. Without a limit,
+# when a whole hall presses End Test together a worker juggles hundreds of requests and
+# finishes all of them late. Keep it below redis_max_connections (10).
+MAX_REQUESTS_AT_ONCE = 8
+
+
+async def wait_for_a_turn(request: Request):
+    """Holds a turn only while the endpoint runs, not while the body arrives or the response
+    is sent, so a student on a slow connection doesn't hold up the others."""
+    async with request.app.state.turns:
+        yield
+
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.turns = asyncio.Semaphore(MAX_REQUESTS_AT_ONCE)
     init_db()
     # Verify connectivity — fail fast on bad credentials/DNS/network
     await database._client.admin.command("ping")
@@ -86,13 +100,16 @@ def create_app():
         minimum_size=COMPRESS_MIN_THRESHOLD,
     )
 
-    app.include_router(questions.router)
-    app.include_router(quizzes.router)
-    app.include_router(forms.router)
-    app.include_router(form_definitions.router)
-    app.include_router(sessions.router)
-    app.include_router(session_answers.router)
-    app.include_router(organizations.router)
+    for router in (
+        questions.router,
+        quizzes.router,
+        forms.router,
+        form_definitions.router,
+        sessions.router,
+        session_answers.router,
+        organizations.router,
+    ):
+        app.include_router(router, dependencies=[Depends(wait_for_a_turn)])
 
     @app.get("/health", tags=["Health"])
     async def health_check():
