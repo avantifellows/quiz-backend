@@ -21,6 +21,23 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+resource "aws_iam_role_policy" "ecs_task_execution_mongo_secret" {
+  name = "secretsmanager-mongo-auth-read"
+  role = aws_iam_role.ecs_task_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadQuizBackendProdMongoAuth"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [data.aws_secretsmanager_secret.mongo_auth.arn]
+      }
+    ]
+  })
+}
+
 # ECS Task Role - used by the application itself
 resource "aws_iam_role" "ecs_task" {
   name = "quiz-backend-${var.environment}-ecs-task"
