@@ -319,10 +319,8 @@ async def create_session(session: Session):
             for question_set_index, question_set in enumerate(quiz["question_sets"]):
                 for question_index, question in enumerate(question_set["questions"]):
                     session_answers.append(
-                        jsonable_encoder(
-                            SessionAnswer.model_validate(
-                                {"question_id": question["_id"]}
-                            )
+                        SessionAnswer(question_id=question["_id"]).model_dump(
+                            mode="json", by_alias=True
                         )
                     )
     else:
@@ -458,9 +456,15 @@ async def create_session(session: Session):
             detail="Failed to insert new session",
         )
 
-    # return the created session (ensure datetimes/ObjectIds are JSON-safe)
+    # Return the created session with datetimes/ObjectIds made JSON-safe. The answers already
+    # are, and there can be 180 of them, so don't convert them a second time.
+    del current_session["session_answers"]
     return JSONResponse(
-        status_code=status.HTTP_201_CREATED, content=jsonable_encoder(current_session)
+        status_code=status.HTTP_201_CREATED,
+        content={
+            **jsonable_encoder(current_session),
+            "session_answers": session_answers,
+        },
     )
 
 

@@ -1,5 +1,4 @@
 import re
-from copy import deepcopy
 from datetime import datetime
 from typing import Optional
 
@@ -826,8 +825,6 @@ async def get_quiz(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"quiz {quiz_id} not found"
         )
-
-    quiz = deepcopy(quiz)
 
     # Handle single page mode with full text (non-OMR)
     if single_page_mode and not omr_mode:
