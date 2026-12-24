@@ -53,10 +53,6 @@ resource "aws_ecs_task_definition" "quiz_backend" {
 
       environment = [
         {
-          name  = "MONGO_AUTH_CREDENTIALS"
-          value = var.mongo_auth_credentials
-        },
-        {
           name  = "MONGO_DB_NAME"
           value = var.mongo_db_name
         },
@@ -83,6 +79,13 @@ resource "aws_ecs_task_definition" "quiz_backend" {
         {
           name  = "CACHE_NAMESPACE"
           value = var.cache_namespace
+        }
+      ]
+
+      secrets = [
+        {
+          name      = "MONGO_AUTH_CREDENTIALS"
+          valueFrom = data.aws_secretsmanager_secret.mongo_auth.arn
         }
       ]
 

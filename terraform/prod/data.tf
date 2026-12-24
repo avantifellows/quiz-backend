@@ -26,3 +26,8 @@ data "aws_caller_identity" "current" {}
 
 # Get current region
 data "aws_region" "current" {}
+
+# MongoDB connection URI stored in AWS Secrets Manager
+data "aws_secretsmanager_secret" "mongo_auth" {
+  name = var.mongo_auth_secret_name
+}
