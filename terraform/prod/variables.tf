@@ -10,10 +10,10 @@ variable "environment" {
   default     = "testing"
 }
 
-variable "mongo_auth_credentials" {
-  description = "MongoDB connection URI"
+variable "mongo_auth_secret_name" {
+  description = "AWS Secrets Manager secret name containing the MongoDB connection URI"
   type        = string
-  sensitive   = true
+  default     = "quiz-backend/prod/mongo-auth"
 }
 
 variable "mongo_db_name" {
