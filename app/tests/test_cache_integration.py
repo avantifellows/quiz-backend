@@ -12,6 +12,8 @@ from pathlib import Path
 
 import redis as sync_redis
 
+from settings import get_cache_settings
+
 from .base import BaseTestCase
 
 _DUMMY_DATA = Path(__file__).resolve().parent / "dummy_data"
@@ -391,6 +393,7 @@ class RedisDisabledFallbackTest(CacheEnabledBaseTestCase):
         # Disable caching at the module level by overriding env var
         original_enabled = os.environ.get("CACHE_ENABLED")
         os.environ["CACHE_ENABLED"] = "false"
+        get_cache_settings.cache_clear()
 
         # Reset cache client so it picks up the new setting
         old_client = cache_module.redis_client
@@ -424,6 +427,7 @@ class RedisDisabledFallbackTest(CacheEnabledBaseTestCase):
         finally:
             # Restore caching
             os.environ["CACHE_ENABLED"] = original_enabled or "true"
+            get_cache_settings.cache_clear()
             cache_module.redis_client = old_client
 
 

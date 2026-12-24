@@ -51,7 +51,11 @@ class BaseTestCase(unittest.TestCase):
         os.environ["MONGO_DB_NAME"] = _TEST_DB_NAME
 
         # 2. Validate the exact database target before constructing either client
-        from settings import get_mongo_settings
+        from settings import get_cache_settings, get_mongo_settings
+
+        # both are built once per process; rebuild them from this class's environment
+        get_mongo_settings.cache_clear()
+        get_cache_settings.cache_clear()
 
         mongo_settings = get_mongo_settings()
         _guard_db_name(mongo_settings.mongo_db_name)

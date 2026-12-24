@@ -65,7 +65,7 @@ async def get_form(
                     .sort("_id", 1)
                     .to_list(length=None)
                 )
-                await cache_set(qset_cache_key, all_questions, ttl_seconds=3600)
+                await cache_set(qset_cache_key, all_questions)
             quiz["question_sets"][question_set_index]["questions"] = all_questions
         logger.info(f"Finished fetching all questions for single page mode: {form_id}")
         return quiz

@@ -1,3 +1,4 @@
+from functools import lru_cache
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
@@ -49,8 +50,10 @@ class MongoSettings(BaseSettings):
     mongo_min_pool_size: int = 5
 
 
+@lru_cache(maxsize=1)
 def get_mongo_settings():
-    """Return a fresh MongoSettings instance from current environment.
+    """Return the MongoSettings for this process (built once; ~0.09 ms per build).
+    Tests that change the environment call get_mongo_settings.cache_clear().
 
     Must only be called inside functions, never at module scope.
     """
@@ -79,8 +82,10 @@ class CacheSettings(BaseSettings):
     redis_timeout_seconds: float = Field(default=0.25, gt=0, le=5)
 
 
+@lru_cache(maxsize=1)
 def get_cache_settings():
-    """Return a fresh CacheSettings instance from current environment.
+    """Return the CacheSettings for this process (built once).
+    Tests that change the environment call get_cache_settings.cache_clear().
 
     Must only be called inside functions, never at module scope.
     """

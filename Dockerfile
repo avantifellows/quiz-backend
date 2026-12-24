@@ -24,4 +24,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # Run FastAPI with Uvicorn
 # - 0.0.0.0: Listen on all interfaces (required for Docker)
 # - workers=4: Use 4 worker processes for better CPU utilization
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+# - timeout-keep-alive=65: longer than the load balancer's 60s idle timeout, so it never
+#   sends a request down a connection we have just closed (a known cause of 502s)
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4", "--timeout-keep-alive", "65"]

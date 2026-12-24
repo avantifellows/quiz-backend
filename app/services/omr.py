@@ -16,7 +16,7 @@ async def _get_omr_options_map(question_set_ids: list[str]) -> dict:
     """Return OMR option counts keyed by question_set_id, using cache when available.
 
     On cache miss, runs the aggregation pipeline against MongoDB and caches
-    the result with 1h TTL.
+    the result for CONTENT_TTL_SECONDS.
     """
     sorted_ids = sorted(question_set_ids)
     hash_input = ":".join(sorted_ids)
@@ -54,7 +54,7 @@ async def _get_omr_options_map(question_set_ids: list[str]) -> dict:
         item["_id"]: item["options_count_per_set"] for item in raw_options_list
     }
 
-    await cache_set(omr_cache_key, options_count_across_sets, ttl_seconds=3600)
+    await cache_set(omr_cache_key, options_count_across_sets)
     return options_count_across_sets
 
 

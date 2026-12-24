@@ -22,6 +22,12 @@ jobs:
   unit-tests:
     name: Test cases
     runs-on: ubuntu-latest
+    # Without Redis the cache integration tests skip themselves
+    services:
+      redis:
+        image: redis:7.2.5-alpine
+        ports:
+          - 6379:6379
     steps:
       - uses: actions/checkout@v4
 

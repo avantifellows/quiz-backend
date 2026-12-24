@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, status, HTTPException, Query
 import random
 from fastapi.responses import JSONResponse
@@ -236,8 +237,11 @@ async def quiz_preflight(
     Returns whether FE should request quiz with answers included.
     """
     db = get_quiz_db()
+    # Only the end flag is used, so fetch only that field (about 60 bytes instead of the
+    # whole ~24 KB session).
     latest_session = await db.sessions.find_one(
         {"quiz_id": quiz_id, "user_id": user_id},
+        {"_id": 0, "has_quiz_ended": 1},
         sort=[("_id", pymongo.DESCENDING)],
     )
 
@@ -315,10 +319,8 @@ async def create_session(session: Session):
             for question_set_index, question_set in enumerate(quiz["question_sets"]):
                 for question_index, question in enumerate(question_set["questions"]):
                     session_answers.append(
-                        jsonable_encoder(
-                            SessionAnswer.model_validate(
-                                {"question_id": question["_id"]}
-                            )
+                        SessionAnswer(question_id=question["_id"]).model_dump(
+                            mode="json", by_alias=True
                         )
                     )
     else:
@@ -454,14 +456,46 @@ async def create_session(session: Session):
             detail="Failed to insert new session",
         )
 
-    # return the created session (ensure datetimes/ObjectIds are JSON-safe)
+    # Return the created session with datetimes/ObjectIds made JSON-safe. The answers already
+    # are, and there can be 180 of them, so don't convert them a second time.
+    del current_session["session_answers"]
     return JSONResponse(
-        status_code=status.HTTP_201_CREATED, content=jsonable_encoder(current_session)
+        status_code=status.HTTP_201_CREATED,
+        content={
+            **jsonable_encoder(current_session),
+            "session_answers": session_answers,
+        },
     )
+
+
+class _EndQuizRaced(Exception):
+    """The answers changed between end-quiz's read and its write, so its score is stale."""
+
+
+_END_QUIZ_ATTEMPTS = 10
 
 
 @router.patch("/{session_id}", response_model=UpdateSessionResponse)
 async def update_session(session_id: str, session_updates: UpdateSession):
+    # end-quiz saves its score only if the answers are still the ones it scored; if another
+    # write slipped in, it reads and scores again. The last attempt saves regardless, so a
+    # student can always finish.
+    for attempt in range(_END_QUIZ_ATTEMPTS):
+        try:
+            return await _update_session_once(
+                session_id, session_updates, guard_end=attempt < _END_QUIZ_ATTEMPTS - 1
+            )
+        except _EndQuizRaced:
+            logger.warning(
+                f"end-quiz for session {session_id} raced another write; re-reading and re-scoring (attempt {attempt + 1})"
+            )
+            # let the in-flight writes land before reading again
+            await asyncio.sleep(0.005 * (attempt + 1))
+
+
+async def _update_session_once(
+    session_id: str, session_updates: UpdateSession, guard_end: bool
+):
     """
     session is updated whenever
     * start button is clicked (start-quiz event)
@@ -746,9 +780,23 @@ async def update_session(session_id: str, session_updates: UpdateSession):
         {"updated_at": datetime.utcnow()}
     )
 
-    update_result = await db.sessions.update_one(
-        {"_id": session_id}, session_update_query
-    )
+    update_filter = {"_id": session_id}
+    is_guarded_end = guard_end and new_event == EventType.end_quiz and not has_ended
+    if is_guarded_end:
+        update_filter["has_quiz_ended"] = {"$ne": True}
+        update_filter["session_answers"] = session.get("session_answers")
+    elif session_updates.answer_updates:
+        # The ended check above can go stale before this write, so the write repeats it.
+        update_filter["has_quiz_ended"] = {"$ne": True}
+    update_result = await db.sessions.update_one(update_filter, session_update_query)
+    if update_result.matched_count == 0:
+        if is_guarded_end:
+            raise _EndQuizRaced()
+        if session_updates.answer_updates:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Answer writes are not allowed after the quiz has ended for session: {session_id}",
+            )
     if update_result.modified_count == 0:
         logger.error(f"Failed to update session with id {session_id}")
         raise HTTPException(
@@ -885,7 +933,7 @@ async def reveal_correct_answer(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"question {question_id} not found",
             )
-        await cache_set(q_key, question, ttl_seconds=3600)
+        await cache_set(q_key, question)
 
     display_solution = quiz.get("display_solution", True) is not False
     response = {

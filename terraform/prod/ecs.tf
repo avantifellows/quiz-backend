@@ -108,7 +108,7 @@ resource "aws_ecs_task_definition" "quiz_backend" {
     },
     {
       name      = "redis"
-      image     = "redis:7.2.5-alpine"
+      image     = "public.ecr.aws/docker/library/redis:7.2.5-alpine" # AWS mirror: a failed Docker Hub pull would stop the whole task from starting
       essential = false
 
       portMappings = [

@@ -33,7 +33,7 @@ async def get_question(question_id: str, include_answers: bool = Query(False)):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Question {question_id} not found",
             )
-        await cache_set(key, question, ttl_seconds=3600)
+        await cache_set(key, question)
 
     logger.info(f"Found question with ID: {question_id}")
     question = deepcopy(question)
@@ -81,7 +81,7 @@ async def get_questions(
         db = get_quiz_db()
         cursor = await db.questions.aggregate(pipeline)
         questions = await cursor.to_list(length=None)
-        await cache_set(key, questions, ttl_seconds=3600)
+        await cache_set(key, questions)
 
     logger.info(
         f"Found {len(questions)} questions with question_set_id: {question_set_id}"
