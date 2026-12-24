@@ -804,9 +804,6 @@ async def _update_session_once(
             detail=f"Failed to update session with id {session_id}",
         )
 
-    logger.info(
-        f"Updated session with id {session_id} for user: {user_id} and quiz: {quiz_id}"
-    )
     return JSONResponse(status_code=status.HTTP_200_OK, content=response_content)
 
 
