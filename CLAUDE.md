@@ -99,7 +99,7 @@ PATCH  /session_answers/{session_id}/update-multiple-answers
 - `get_cached_quiz(quiz_id)` in `cache.py` is the shared quiz loader — returns canonical quiz with backwards-compat fixup applied. All quiz-reading routes should use this instead of direct `db.quizzes.find_one()`
 - After cache read, `deepcopy()` before applying route-specific transforms (answer hiding, OMR shaping) to prevent mutation of shared cached data
 - Cache keys are namespaced: `cache:{namespace}:{family}:{parts}` — built via `cache_key(family, *parts)`
-- TTLs: 1h for immutable data (quizzes, questions, OMR), 5min for revocable data (org auth)
+- TTLs: 60s for quiz and question content (`CONTENT_TTL_SECONDS`; this is how long an edit can take to show), 5min for org auth
 - Session data is NEVER cached — sessions and session_answers are always direct MongoDB reads
 - OMR aggregation is in `app/services/omr.py` — shared by quiz and form routes, caches result keyed by sha256 of sorted question_set_ids
 - All cache ops silently fall back on failure — Redis is optional, never required

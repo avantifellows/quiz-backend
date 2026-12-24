@@ -16,6 +16,7 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
         self.config.start()
         cache.redis_client = None
         cache._last_connect_attempt_ts = 0
+        cache._last_success_ts = 0
 
     async def asyncTearDown(self):
         await cache.close_cache()
@@ -53,7 +54,7 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
         client = AsyncMock()
         client.get.side_effect = self.stall
         cache.redis_client = client
-        with patch.object(cache.redis.Redis, "from_url") as connect:
+        with patch.object(cache.redis.Redis, "from_pool") as connect:
             self.assertIsNone(await asyncio.wait_for(cache.cache_get("test"), 1))
             self.assertIsNone(await cache.cache_get("test"))
             await cache.cache_set("test", {"value": 1})
@@ -71,7 +72,7 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
     async def test_failed_ping_closes_candidate(self):
         candidate = AsyncMock()
         candidate.ping.side_effect = self.stall
-        with patch.object(cache.redis.Redis, "from_url", return_value=candidate):
+        with patch.object(cache.redis.Redis, "from_pool", return_value=candidate):
             await asyncio.wait_for(cache.init_cache(), 1)
         candidate.aclose.assert_awaited_once()
         self.assertIsNone(cache.redis_client)
@@ -80,7 +81,7 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
         candidate = AsyncMock()
         candidate.get.return_value = '{"value": 1}'
         cache._last_connect_attempt_ts = time.monotonic() - 6
-        with patch.object(cache.redis.Redis, "from_url", return_value=candidate):
+        with patch.object(cache.redis.Redis, "from_pool", return_value=candidate):
             self.assertEqual(await cache.cache_get("test"), {"value": 1})
         self.assertIs(cache.redis_client, candidate)
 
@@ -97,6 +98,47 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
         await cache._discard_failed_client(old)
         self.assertIs(cache.redis_client, new)
         new.aclose.assert_not_awaited()
+
+    async def test_one_failure_after_a_recent_success_keeps_the_client(self):
+        client = AsyncMock()
+        client.get.side_effect = [None, ConnectionError("busy"), '{"value": 1}']
+        cache.redis_client = client
+        for expected in [None, None, {"value": 1}]:
+            self.assertEqual(await cache.cache_get("test"), expected)
+        client.aclose.assert_not_awaited()
+
+    async def test_burst_above_pool_size_is_served_from_cache(self):
+        """More simultaneous reads than connections must wait, not fail and drop the cache."""
+
+        async def redis_stub(reader, writer):
+            try:
+                while line := await reader.readline():
+                    parts = []
+                    for _ in range(int(line[1:])):
+                        size = int((await reader.readline())[1:])
+                        parts.append((await reader.readexactly(size + 2))[:-2])
+                    is_get = parts[0].upper() == b"GET"
+                    writer.write(b"$1\r\n7\r\n" if is_get else b"+PONG\r\n")
+                    await writer.drain()
+            except (ConnectionError, asyncio.IncompleteReadError):
+                pass
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(redis_stub, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        self.settings.redis_url = f"redis://127.0.0.1:{port}/0"
+        self.settings.redis_max_connections = 3
+        self.settings.redis_timeout_seconds = 2
+        try:
+            await cache.init_cache()
+            reads = await asyncio.gather(*(cache.cache_get("test") for _ in range(60)))
+            self.assertEqual(reads, [7] * 60)
+            self.assertIsNotNone(cache.redis_client)
+        finally:
+            await cache.close_cache()
+            server.close()
+            await server.wait_closed()
 
     def test_invalid_deadlines_rejected(self):
         for value in [0, -1, 6]:

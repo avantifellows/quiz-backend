@@ -1,5 +1,7 @@
+import asyncio
 from fastapi import APIRouter, status, HTTPException, Query
 import random
+from copy import deepcopy
 from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
 import pymongo
@@ -236,8 +238,11 @@ async def quiz_preflight(
     Returns whether FE should request quiz with answers included.
     """
     db = get_quiz_db()
+    # Only the end flag is used, so fetch only that field (about 60 bytes instead of the
+    # whole ~24 KB session).
     latest_session = await db.sessions.find_one(
         {"quiz_id": quiz_id, "user_id": user_id},
+        {"_id": 0, "has_quiz_ended": 1},
         sort=[("_id", pymongo.DESCENDING)],
     )
 
@@ -278,14 +283,53 @@ async def create_session(session: Session):
         )
 
     # try to get the previous two sessions of a user+quiz pair if they exist
-    previous_two_sessions = await db.sessions.find(
-        {
-            "quiz_id": current_session["quiz_id"],
-            "user_id": current_session["user_id"],
-        },
-        sort=[("_id", pymongo.DESCENDING)],
-        limit=2,
-    ).to_list(length=None)
+    # The latest session is needed in full (it is returned or cloned). Of the one before it,
+    # only the number of events is used, so it comes back as {"events": <count-sized list>}
+    # instead of a full ~24 KB document. One round trip, as before.
+    facet_cursor = await db.sessions.aggregate(
+        [
+            {
+                "$match": {
+                    "quiz_id": current_session["quiz_id"],
+                    "user_id": current_session["user_id"],
+                }
+            },
+            {"$sort": {"_id": pymongo.DESCENDING}},
+            {"$limit": 2},
+            {
+                "$facet": {
+                    "last": [{"$limit": 1}],
+                    "second_last": [
+                        {"$skip": 1},
+                        {
+                            "$project": {
+                                "_id": 1,
+                                "events_count": {
+                                    "$cond": [
+                                        {"$isArray": "$events"},
+                                        {"$size": "$events"},
+                                        None,
+                                    ]
+                                },
+                            }
+                        },
+                    ],
+                }
+            },
+        ]
+    )
+    facet_rows = await facet_cursor.to_list(length=None)
+    previous_two_sessions = []
+    if facet_rows:
+        previous_two_sessions.extend(facet_rows[0]["last"])
+        for row in facet_rows[0]["second_last"]:
+            # Only len(second_last_session["events"]) is read below; keep that contract
+            # without shipping the events themselves. A missing/non-array events field
+            # becomes a missing key, as before.
+            stub = {"_id": row["_id"]}
+            if row.get("events_count") is not None:
+                stub["events"] = [None] * row["events_count"]
+            previous_two_sessions.append(stub)
     last_session, second_last_session = None, None
     # only one session exists
     if len(previous_two_sessions) == 1:
@@ -460,8 +504,38 @@ async def create_session(session: Session):
     )
 
 
+class _EndQuizRaced(Exception):
+    """An answer, visit or heartbeat write changed the session between end-quiz's read and
+    its write, so the metrics computed from the read would not match the stored answers.
+    """
+
+
+_END_QUIZ_ATTEMPTS = 10
+
+
 @router.patch("/{session_id}", response_model=UpdateSessionResponse)
 async def update_session(session_id: str, session_updates: UpdateSession):
+    # end-quiz scores the answers it read, then writes has_quiz_ended + metrics. Its write is
+    # conditional on the answers and events being unchanged since that read; if another write
+    # slipped in between, read and score again. Together with the conditional single-answer
+    # write (which refuses writes once has_quiz_ended is set), an answer can no longer be stored
+    # without being scored. After the last attempt it falls back to the old unconditional write.
+    for attempt in range(_END_QUIZ_ATTEMPTS):
+        try:
+            return await _update_session_once(
+                session_id, session_updates, guard_end=attempt < _END_QUIZ_ATTEMPTS - 1
+            )
+        except _EndQuizRaced:
+            logger.warning(
+                f"end-quiz for session {session_id} raced another write; re-reading and re-scoring (attempt {attempt + 1})"
+            )
+            # let the in-flight writes land before reading again
+            await asyncio.sleep(0.005 * (attempt + 1))
+
+
+async def _update_session_once(
+    session_id: str, session_updates: UpdateSession, guard_end: bool
+):
     """
     session is updated whenever
     * start button is clicked (start-quiz event)
@@ -499,8 +573,15 @@ async def update_session(session_id: str, session_updates: UpdateSession):
     # - dummy/start/resume only need the timing fields, so we skip the (~33 KB) answers
     #   array via a lightweight projection. num_answers is kept so any folded answer_updates
     #   can be position-validated without loading the array.
+    read_snapshot = None
     if new_event == EventType.end_quiz:
         session = await db.sessions.find_one({"_id": session_id})
+        if session is not None:
+            # the events list is mutated below; keep what was read for the guarded write
+            read_snapshot = {
+                "session_answers": deepcopy(session.get("session_answers")),
+                "events": deepcopy(session.get("events")),
+            }
     else:
         projection_pipeline = [
             {"$match": {"_id": session_id}},
@@ -746,9 +827,29 @@ async def update_session(session_id: str, session_updates: UpdateSession):
         {"updated_at": datetime.utcnow()}
     )
 
-    update_result = await db.sessions.update_one(
-        {"_id": session_id}, session_update_query
-    )
+    update_filter = {"_id": session_id}
+    is_guarded_end = guard_end and new_event == EventType.end_quiz and not has_ended
+    if is_guarded_end:
+        # exact-match guard: same answers array and events as the ones just scored
+        update_filter.update(
+            {
+                "has_quiz_ended": {"$ne": True},
+                "session_answers": read_snapshot["session_answers"],
+                "events": read_snapshot["events"],
+            }
+        )
+    elif session_updates.answer_updates:
+        # The ended check above can go stale before this write, so the write repeats it.
+        update_filter["has_quiz_ended"] = {"$ne": True}
+    update_result = await db.sessions.update_one(update_filter, session_update_query)
+    if update_result.matched_count == 0:
+        if is_guarded_end:
+            raise _EndQuizRaced()
+        if session_updates.answer_updates:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Answer writes are not allowed after the quiz has ended for session: {session_id}",
+            )
     if update_result.modified_count == 0:
         logger.error(f"Failed to update session with id {session_id}")
         raise HTTPException(
@@ -885,7 +986,7 @@ async def reveal_correct_answer(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"question {question_id} not found",
             )
-        await cache_set(q_key, question, ttl_seconds=3600)
+        await cache_set(q_key, question)
 
     display_solution = quiz.get("display_solution", True) is not False
     response = {
