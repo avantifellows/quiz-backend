@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from database import client
+from database import get_quiz_db
 from logger_config import get_logger
 from models import FormDefinition, FormDefinitionWrite
 from schemas import QuizSource
@@ -67,7 +67,7 @@ async def list_form_definitions(
     """Forms, most recently updated first. `search` matches the title (case-insensitive,
     anywhere in it); `ready_only` keeps only forms a session can use (the session picker).
     """
-    db = client.quiz
+    db = get_quiz_db()
     query: dict = {}
     if search and search.strip():
         query["title"] = {"$regex": re.escape(search.strip()), "$options": "i"}
@@ -79,13 +79,13 @@ async def list_form_definitions(
         .skip(offset)
         .limit(limit + 1)
     )
-    rows = list(cursor)
+    rows = await cursor.to_list(length=None)
     return {"items": jsonable_encoder(rows[:limit]), "has_more": len(rows) > limit}
 
 
 @router.get("/{definition_id}")
 async def get_form_definition(definition_id: str):
-    definition = client.quiz.form_definitions.find_one({"_id": definition_id})
+    definition = await get_quiz_db().form_definitions.find_one({"_id": definition_id})
     if definition is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -98,14 +98,14 @@ async def get_form_definition(definition_id: str):
 async def list_form_definition_sessions(definition_id: str):
     """The quizzes built from this form, one per session, oldest first. Each quiz's title is
     the session name (sessionCreator sets it)."""
-    cursor = client.quiz.quizzes.find(
+    cursor = get_quiz_db().quizzes.find(
         {
             "metadata.source": QuizSource.form_builder.value,
             "metadata.source_id": definition_id,
         },
         {"title": 1},
     )
-    quizzes = list(cursor)
+    quizzes = await cursor.to_list(length=None)
     sessions = [
         {
             "quiz_id": quiz["_id"],
@@ -130,16 +130,18 @@ async def create_form_definition(request: FormDefinitionWrite):
     # jsonable_encoder turns datetimes into strings; store real dates.
     now = datetime.utcnow()
     definition.update(created_at=now, updated_at=now, locked_at=None)
-    client.quiz.form_definitions.insert_one(definition)
+    await get_quiz_db().form_definitions.insert_one(definition)
     logger.info(f"Created form definition {definition['_id']} by {request.actor}")
     return JSONResponse(
         status_code=status.HTTP_201_CREATED, content={"id": definition["_id"]}
     )
 
 
-def _locked_or_missing(definition_id: str) -> HTTPException:
+async def _locked_or_missing(definition_id: str) -> HTTPException:
     """Why a conditional write on an unlocked definition matched nothing."""
-    exists = client.quiz.form_definitions.find_one({"_id": definition_id}, {"_id": 1})
+    exists = await get_quiz_db().form_definitions.find_one(
+        {"_id": definition_id}, {"_id": 1}
+    )
     if exists is None:
         return HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -156,7 +158,7 @@ def _locked_or_missing(definition_id: str) -> HTTPException:
 async def save_form_definition(definition_id: str, request: FormDefinitionWrite):
     """Replace the content of an unlocked definition (last save wins, decision D18)."""
     content = _checked_content(request)
-    result = client.quiz.form_definitions.update_one(
+    result = await get_quiz_db().form_definitions.update_one(
         # the lock check is part of the write, so a session locking the form at the same
         # moment can't be overwritten
         {"_id": definition_id, "locked_at": None},
@@ -169,7 +171,7 @@ async def save_form_definition(definition_id: str, request: FormDefinitionWrite)
         },
     )
     if result.matched_count == 0:
-        raise _locked_or_missing(definition_id)
+        raise await _locked_or_missing(definition_id)
     logger.info(f"Saved form definition {definition_id} by {request.actor}")
     return {"id": definition_id}
 
@@ -178,10 +180,10 @@ async def save_form_definition(definition_id: str, request: FormDefinitionWrite)
 async def delete_form_definition(definition_id: str):
     """Delete a definition that no session has used. A used (locked) one can't be deleted:
     its sessions' quizzes point back at it."""
-    result = client.quiz.form_definitions.delete_one(
+    result = await get_quiz_db().form_definitions.delete_one(
         {"_id": definition_id, "locked_at": None}
     )
     if result.deleted_count == 0:
-        raise _locked_or_missing(definition_id)
+        raise await _locked_or_missing(definition_id)
     logger.info(f"Deleted form definition {definition_id}")
     return Response(status_code=status.HTTP_204_NO_CONTENT)

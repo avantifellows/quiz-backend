@@ -22,6 +22,12 @@ jobs:
   unit-tests:
     name: Test cases
     runs-on: ubuntu-latest
+    # Without Redis the cache integration tests skip themselves
+    services:
+      redis:
+        image: redis:7.2.5-alpine
+        ports:
+          - 6379:6379
     steps:
       - uses: actions/checkout@v4
 
@@ -29,6 +35,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Validate deployment checks
+        run: python -m unittest discover -s scripts/tests -v
 
       - name: Start MongoDB
         uses: supercharge/mongodb-github-action@1.12.1
@@ -43,6 +52,7 @@ jobs:
       - name: Run Test Cases
         env:
           MONGO_AUTH_CREDENTIALS: mongodb://localhost:27017
+          MONGO_DB_NAME: quiz_test
           ALLOW_TEST_DATABASE_RESET: "1"
         # command to run tests and generate coverage metrics
         run: |

@@ -6,7 +6,6 @@ import copy
 import unittest
 
 from .base import BaseTestCase
-from ..database import client as mongo_client
 from routers import form_definitions, quizzes
 from services.form_definition_build import (
     FormBuildError,
@@ -331,9 +330,9 @@ class FormDefinitionApiTestCase(BaseTestCase):
 
     def test_stored_questions_have_metadata_for_the_etl(self):
         quiz_id = self.build_quiz(self.create()).json()["id"]
-        quiz = mongo_client.quiz.quizzes.find_one({"_id": quiz_id})
+        quiz = self.db.quizzes.find_one({"_id": quiz_id})
         ids = [q["_id"] for s in quiz["question_sets"] for q in s["questions"]]
-        for question in mongo_client.quiz.questions.find({"_id": {"$in": ids}}):
+        for question in self.db.questions.find({"_id": {"$in": ids}}):
             self.assertIsInstance(question["metadata"], dict)
             self.assertIn("subject", question["metadata"])
             self.assertEqual(question["correct_answer"], [])
@@ -444,13 +443,12 @@ class FormDefinitionApiTestCase(BaseTestCase):
         self.assertEqual(response.status_code, 201, response.text)
         quiz_id = response.json()["id"]
 
-        quiz = mongo_client.quiz.quizzes.find_one({"_id": quiz_id})
+        quiz = self.db.quizzes.find_one({"_id": quiz_id})
         self.assertEqual(quiz["metadata"]["source"], "form-builder")
         self.assertEqual(quiz["metadata"]["source_id"], definition_id)
         self.assertEqual(quiz["metadata"]["lang_code"], "hi")
         self.assertEqual(
-            mongo_client.quiz.questions.count_documents({}),
-            5 + self._fixture_questions(),
+            self.db.questions.count_documents({}), 5 + self._fixture_questions()
         )
         form = self.client.get(f"/form/{quiz_id}").json()
         self.assertEqual(
@@ -463,9 +461,7 @@ class FormDefinitionApiTestCase(BaseTestCase):
 
     def _fixture_questions(self):
         """Questions BaseTestCase.setUp inserted (other quizzes) — counted before the test."""
-        return mongo_client.quiz.questions.count_documents(
-            {"source": {"$ne": "form-builder"}}
-        )
+        return self.db.questions.count_documents({"source": {"$ne": "form-builder"}})
 
     def test_locked_definition_cannot_be_saved_or_deleted(self):
         definition_id = self.create()
@@ -527,9 +523,7 @@ class FormDefinitionApiTestCase(BaseTestCase):
     def test_sessions_using_the_form(self):
         definition_id = self.create()
         quiz_ids = [self.build_quiz(definition_id).json()["id"] for _ in range(2)]
-        mongo_client.quiz.quizzes.update_one(
-            {"_id": quiz_ids[0]}, {"$set": {"title": "Cycle 1"}}
-        )
+        self.db.quizzes.update_one({"_id": quiz_ids[0]}, {"$set": {"title": "Cycle 1"}})
         sessions = self.client.get(f"{DEFINITIONS}/{definition_id}/sessions").json()
         self.assertEqual([row["quiz_id"] for row in sessions], sorted(quiz_ids))
         self.assertIn("Cycle 1", [row["title"] for row in sessions])
@@ -539,9 +533,9 @@ class FormDefinitionApiTestCase(BaseTestCase):
     def test_regenerate_keeps_ids_and_session_settings_and_can_change_language(self):
         definition_id = self.create()
         quiz_id = self.build_quiz(definition_id).json()["id"]
-        before = mongo_client.quiz.quizzes.find_one({"_id": quiz_id})
+        before = self.db.quizzes.find_one({"_id": quiz_id})
         # what sessionCreator writes after create (it leaves a form-builder header alone)
-        mongo_client.quiz.quizzes.update_one(
+        self.db.quizzes.update_one(
             {"_id": quiz_id}, {"$set": {"title": "G12 Screener – Cycle 1"}}
         )
         response = self.client.put(
@@ -549,7 +543,7 @@ class FormDefinitionApiTestCase(BaseTestCase):
             json={"lang_code": "hi"},
         )
         self.assertEqual(response.status_code, 200, response.text)
-        after = mongo_client.quiz.quizzes.find_one({"_id": quiz_id})
+        after = self.db.quizzes.find_one({"_id": quiz_id})
         self.assertEqual(
             [[q["_id"] for q in s["questions"]] for s in after["question_sets"]],
             [[q["_id"] for q in s["questions"]] for s in before["question_sets"]],
@@ -560,7 +554,7 @@ class FormDefinitionApiTestCase(BaseTestCase):
             after["metadata"]["single_page_header_text"], "Please answer honestly"
         )
         self.assertEqual(after["metadata"]["lang_code"], "hi")
-        first_question = mongo_client.quiz.questions.find_one(
+        first_question = self.db.questions.find_one(
             {"_id": after["question_sets"][0]["questions"][0]["_id"]}
         )
         self.assertTrue(first_question["text"].endswith("क्या आपका समूह है?"))
@@ -571,10 +565,7 @@ class FormDefinitionApiTestCase(BaseTestCase):
             f"{quizzes.router.prefix}/{quiz_id}/from-form-definition", json={}
         )
         self.assertEqual(
-            mongo_client.quiz.quizzes.find_one({"_id": quiz_id})["metadata"][
-                "lang_code"
-            ],
-            "hi",
+            self.db.quizzes.find_one({"_id": quiz_id})["metadata"]["lang_code"], "hi"
         )
 
     def test_regenerate_refuses_a_quiz_not_built_from_a_form(self):
@@ -598,7 +589,7 @@ class FormDefinitionApiTestCase(BaseTestCase):
         quiz_id = self.build_quiz(definition_id).json()["id"]
         definition = copy.deepcopy(sample_definition())
         definition["sections"][0]["questions"].pop()
-        mongo_client.quiz.form_definitions.update_one(
+        self.db.form_definitions.update_one(
             {"_id": definition_id}, {"$set": {"sections": definition["sections"]}}
         )
         response = self.client.put(

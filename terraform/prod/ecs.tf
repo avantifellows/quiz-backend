@@ -41,7 +41,7 @@ resource "aws_ecs_task_definition" "quiz_backend" {
   container_definitions = jsonencode([
     {
       name      = "quiz-backend"
-      image     = "${aws_ecr_repository.quiz_backend.repository_url}:latest"
+      image     = var.backend_image
       essential = true
 
       portMappings = [
@@ -53,8 +53,8 @@ resource "aws_ecs_task_definition" "quiz_backend" {
 
       environment = [
         {
-          name  = "MONGO_AUTH_CREDENTIALS"
-          value = var.mongo_auth_credentials
+          name  = "MONGO_DB_NAME"
+          value = var.mongo_db_name
         },
         {
           name  = "CMS_SERVICE_ENDPOINT"
@@ -63,6 +63,29 @@ resource "aws_ecs_task_definition" "quiz_backend" {
         {
           name  = "CMS_SERVICE_TOKEN"
           value = var.cms_service_token
+        },
+        {
+          name  = "CACHE_ENABLED"
+          value = tostring(var.cache_enabled)
+        },
+        {
+          name  = "REDIS_URL"
+          value = "redis://localhost:6379/0"
+        },
+        {
+          name  = "REDIS_MAX_CONNECTIONS"
+          value = tostring(var.redis_max_connections)
+        },
+        {
+          name  = "CACHE_NAMESPACE"
+          value = var.cache_namespace
+        }
+      ]
+
+      secrets = [
+        {
+          name      = "MONGO_AUTH_CREDENTIALS"
+          valueFrom = data.aws_secretsmanager_secret.mongo_auth.arn
         }
       ]
 
@@ -81,6 +104,40 @@ resource "aws_ecs_task_definition" "quiz_backend" {
         timeout     = 2
         retries     = 3
         startPeriod = 60
+      }
+    },
+    {
+      name      = "redis"
+      image     = "public.ecr.aws/docker/library/redis:7.2.5-alpine" # AWS mirror: a failed Docker Hub pull would stop the whole task from starting
+      essential = false
+
+      portMappings = [
+        {
+          containerPort = 6379
+          protocol      = "tcp"
+        }
+      ]
+
+      memory            = 128
+      memoryReservation = 64
+
+      command = ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+
+      healthCheck = {
+        command     = ["CMD", "redis-cli", "ping"]
+        interval    = 30
+        timeout     = 5
+        retries     = 3
+        startPeriod = 10
+      }
+
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.quiz_backend.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "redis"
+        }
       }
     }
   ])
