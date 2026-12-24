@@ -178,11 +178,8 @@ async def update_session_answer_in_a_session(
     # bump session-level updated_at whenever any answer changes
     setQuery["updated_at"] = datetime.utcnow()
 
-    # One conditional write instead of read-then-write. The filter carries every check the old
-    # read made: the session exists, the attempt has not ended (`$ne: True` keeps legacy documents
-    # without has_quiz_ended writable, exactly like the old `is True` test), and the position is
-    # inside the answers array. Because the check and the write are one atomic operation, an answer
-    # racing end-quiz can no longer land after scoring: it gets the 409 instead.
+    # Check and write in one step, so an answer racing end-quiz can't land after scoring.
+    # `$ne: True` keeps older sessions without has_quiz_ended writable.
     db = get_quiz_db()
     conditional_filter = {
         "_id": session_id,
@@ -192,8 +189,7 @@ async def update_session_answer_in_a_session(
     result = await db.sessions.update_one(conditional_filter, {"$set": setQuery})
 
     if result.matched_count == 0:
-        # Miss path only (errors and races): a ~100-byte projected read decides which of today's
-        # errors applies, in today's order: 404 no session, 409 ended, 404 no answers, 400 bounds.
+        # Nothing matched: read just enough to tell the caller why.
         cursor = await db.sessions.aggregate(
             [
                 {"$match": {"_id": session_id}},
@@ -245,15 +241,6 @@ async def update_session_answer_in_a_session(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Provided position index {position_index} is out of bounds of length of the session answers array",
             )
-        # The document changed between the write and the read (a race). Fail the same way the
-        # old code failed an unmodified write; the client already treats 500 as "not saved".
-        logger.error(
-            f"Failed to update session answer for session: {session_id} (user: {user_id} and quiz: {quiz_id}), position: {position_index}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update session answer for session: {session_id}, position: {position_index}",
-        )
 
     if result.modified_count == 0:
         logger.error(

@@ -16,7 +16,7 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
         self.config.start()
         cache.redis_client = None
         cache._last_connect_attempt_ts = 0
-        cache._last_success_ts = 0
+        cache._failing_since = None
 
     async def asyncTearDown(self):
         await cache.close_cache()
@@ -54,6 +54,7 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
         client = AsyncMock()
         client.get.side_effect = self.stall
         cache.redis_client = client
+        cache._failing_since = time.monotonic() - 2
         with patch.object(cache.redis.Redis, "from_pool") as connect:
             self.assertIsNone(await asyncio.wait_for(cache.cache_get("test"), 1))
             self.assertIsNone(await cache.cache_get("test"))
@@ -65,6 +66,7 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
         client = AsyncMock()
         client.setex.side_effect = self.stall
         cache.redis_client = client
+        cache._failing_since = time.monotonic() - 2
         await asyncio.wait_for(cache.cache_set("test", {"value": 1}), 1)
         self.assertIsNone(cache.redis_client)
         client.aclose.assert_awaited_once()
@@ -99,13 +101,23 @@ class CacheTimeoutTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(cache.redis_client, new)
         new.aclose.assert_not_awaited()
 
-    async def test_one_failure_after_a_recent_success_keeps_the_client(self):
+    async def test_one_failure_keeps_the_client(self):
         client = AsyncMock()
         client.get.side_effect = [None, ConnectionError("busy"), '{"value": 1}']
         cache.redis_client = client
         for expected in [None, None, {"value": 1}]:
             self.assertEqual(await cache.cache_get("test"), expected)
         client.aclose.assert_not_awaited()
+
+    async def test_client_is_dropped_only_after_a_run_of_failures(self):
+        client = AsyncMock()
+        client.get.side_effect = ConnectionError("down")
+        cache.redis_client = client
+        await cache.cache_get("test")
+        self.assertIs(cache.redis_client, client)
+        cache._failing_since -= cache._REDIS_DOWN_AFTER_SECONDS
+        await cache.cache_get("test")
+        self.assertIsNone(cache.redis_client)
 
     async def test_burst_above_pool_size_is_served_from_cache(self):
         """More simultaneous reads than connections must wait, not fail and drop the cache."""

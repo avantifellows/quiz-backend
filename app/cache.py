@@ -20,10 +20,11 @@ CONTENT_TTL_SECONDS = 60
 redis_client = None
 _last_error_log_ts = 0.0
 _last_connect_attempt_ts = 0.0
-_last_success_ts = 0.0
+# When the current run of failures began; None while Redis is answering.
+_failing_since = None
 
 # One failed call does not mean Redis is down: under a burst a worker can be too busy to
-# reach it in time. The client is dropped only after this long without a single success.
+# reach it in time. The client is dropped only after failures for this long with no success.
 _REDIS_DOWN_AFTER_SECONDS = 1.0
 
 # Per-family hit/miss/error counters for periodic summary logging
@@ -134,16 +135,20 @@ async def close_cache():
 
 
 def _mark_success():
-    global _last_success_ts
-    _last_success_ts = time.monotonic()
+    global _failing_since
+    _failing_since = None
 
 
 async def _discard_failed_client(client):
     """Back off once Redis looks down, without discarding a newer concurrent connection."""
-    global redis_client, _last_connect_attempt_ts
-    if time.monotonic() - _last_success_ts < _REDIS_DOWN_AFTER_SECONDS:
+    global redis_client, _last_connect_attempt_ts, _failing_since
+    now = time.monotonic()
+    if _failing_since is None:
+        _failing_since = now
+    if now - _failing_since < _REDIS_DOWN_AFTER_SECONDS:
         return
     if redis_client is client:
+        _failing_since = None
         redis_client = None
         _last_connect_attempt_ts = time.monotonic()
     await _close_old_client(client)
