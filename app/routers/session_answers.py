@@ -128,9 +128,6 @@ async def update_session_answers_at_specific_positions(
             detail=error_message,
         )
 
-    logger.info(
-        f"Updated multiple session answers for session: {session_id} (user: {user_id} and quiz: {quiz_id})"
-    )
     return JSONResponse(status_code=status.HTTP_200_OK, content=None)
 
 
@@ -251,9 +248,6 @@ async def update_session_answer_in_a_session(
             detail=f"Failed to update session answer for session: {session_id}, position: {position_index}",
         )
 
-    logger.info(
-        f"Updated session answer for session: {session_id}, position: {position_index}"
-    )
     return JSONResponse(status_code=status.HTTP_200_OK, content=None)
 
 

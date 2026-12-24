@@ -58,7 +58,7 @@ def create_app():
     async def log_requests(request: Request, call_next):
         """
         Intercepts all http requests and logs their details like
-        path, method, headers, time taken by request etc.
+        path, method, IP, device, time taken by request etc.
 
         Each request is assigned a random id (rid) which is used
         to track the request in logs.
@@ -66,7 +66,8 @@ def create_app():
         # random id for request so that we can track it in logs
         idem = "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
         logger.info(
-            f"rid={idem} start request path={request.url.path} method={request.method} headers={request.headers}"
+            f"rid={idem} start request path={request.url.path} method={request.method} "
+            f"ip={request.headers.get('x-forwarded-for')} device={request.headers.get('user-agent')}"
         )
         start_time = time.time()
         response = await call_next(request)
