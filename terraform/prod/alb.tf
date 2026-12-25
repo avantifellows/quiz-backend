@@ -26,13 +26,13 @@ resource "aws_lb_target_group" "quiz_backend" {
   health_check {
     enabled             = true
     healthy_threshold   = 2
-    interval            = 5
+    interval            = 10
     matcher             = "200"
     path                = "/health"
     port                = "traffic-port"
     protocol            = "HTTP"
-    timeout             = 2
-    unhealthy_threshold = 3
+    timeout             = 5
+    unhealthy_threshold = 9 # 90s, same as the container check in ecs.tf
   }
 
   tags = {

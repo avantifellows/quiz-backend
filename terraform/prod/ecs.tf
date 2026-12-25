@@ -100,9 +100,9 @@ resource "aws_ecs_task_definition" "quiz_backend" {
 
       healthCheck = {
         command     = ["CMD-SHELL", "curl -f http://localhost:${var.app_port}/health || exit 1"]
-        interval    = 5
-        timeout     = 2
-        retries     = 3
+        interval    = 10
+        timeout     = 5
+        retries     = 9 # 90s: a server that is only slow during an exam rush must not be replaced
         startPeriod = 60
       }
     },
