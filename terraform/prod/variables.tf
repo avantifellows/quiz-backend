@@ -82,9 +82,9 @@ variable "backend_image" {
 }
 
 variable "cache_enabled" {
-  description = "Enable Redis reads/writes only after staging validation."
+  description = "Redis reads/writes. On in production since 25 Dec 2026; set false only to turn the cache off."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "cache_namespace" {

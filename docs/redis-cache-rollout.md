@@ -13,7 +13,7 @@ Terraform owns the Redis sidecar and cache environment settings in both
 ```hcl
 # Required: exact deployed image, refreshed before EVERY infrastructure apply.
 backend_image         = "<ECR repository>:<full 40-character commit SHA>"
-cache_enabled         = false
+cache_enabled         = false   # testing; production defaults to true
 cache_namespace       = "v1"
 redis_max_connections = 10
 ```
@@ -73,9 +73,9 @@ Do not overlap an infrastructure apply with a GitHub Actions deployment.
    warm hit, matching responses, TTL and per-family telemetry from the running
    task's Redis. Repeat per task if scaled out. `/health` and healthy Redis alone
    do not demonstrate that requests use the cache.
-7. Keep production caching disabled until the correctness, freshness, failure
-   recovery and performance gates pass. The unresolved lack of invalidation is
-   a separate gate; this infrastructure change does not fix stale quiz settings.
+7. Production caching has been on since 25 December 2026 and defaults to on in
+   `terraform/prod`. Nothing clears the cache on an edit, so quiz changes take up
+   to 60 seconds to show.
 
 For steps 2 and 5, use the normal reviewed plan/apply sequence:
 
